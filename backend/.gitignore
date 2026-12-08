@@ -1,0 +1,9 @@
+# KrishiMitra AI local database
+krishimitra-memory.db
+krishimitra-memory.db-shm
+krishimitra-memory.db-wal
+
+# Environment secrets
+.env
+.env.*
+!.env.example
