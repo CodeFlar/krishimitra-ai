@@ -202,38 +202,62 @@ function App() {
   };
 
   // TEXT TO SPEECH
+  
+const speak = (text) => {
+  if (!voiceEnabled || !("speechSynthesis" in window)) {
+    return;
+  }
 
-  const speak = (text) => {
-    if (!voiceEnabled || !("speechSynthesis" in window)) {
-      return;
-    }
+  stopSpeaking();
 
-    stopSpeaking();
+  let cleanText = String(text ?? "");
 
-    const cleanText = text
-      .replace(/\*\*/g, "")
-      .replace(/\*/g, "")
-      .replace(/#{1,6}\s?/g, "")
-      .replace(/`{1,3}/g, "")
-      .replace(/_{1,2}/g, "")
-      .replace(/~~/g, "")
-      .replace(/\|/g, " ")
-      .replace(/^\s*[-+]\s+/gm, "")
-      .replace(/^\s*\d+\.\s+/gm, "")
-      .replace(/\s+/g, " ")
-      .trim();
+  // Decode common HTML entities
+  cleanText = cleanText
+    .replace(/&mdash;|&#8212;|&#x2014;/gi, " ")
+    .replace(/&ndash;|&#8211;|&#x2013;/gi, " ")
+    .replace(/&minus;|&#8722;/gi, " ");
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
+  // Remove Markdown horizontal separator lines
+  cleanText = cleanText.replace(
+    /^[ \t]*[-—–_=*─━]{2,}[ \t]*$/gm,
+    " "
+  );
 
-    utterance.lang = "en-IN";
-    utterance.rate = 1;
+  // Remove all dash and horizontal-line characters
+  cleanText = cleanText.replace(
+    /[-\u00AD\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A-\u2E3B\u2E40\u301C\u3030\u30A0\uFE31-\uFE32\uFE58\uFE63\uFF0D\u2212\u2500-\u257F]/g,
+    " "
+  );
 
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
+  // Remove Markdown formatting characters
+  cleanText = cleanText.replace(/[*#`_~|]/g, " ");
 
-    window.speechSynthesis.speak(utterance);
-  };
+  // Remove bullet and numbered-list markers
+  cleanText = cleanText.replace(/^[ \t]*[+•]\s+/gm, "");
+  cleanText = cleanText.replace(/^[ \t]*\d+[.)]\s+/gm, "");
+
+  // Normalize spaces
+  cleanText = cleanText.replace(/\s+/g, " ").trim();
+
+  console.log("Original speech text:", text);
+  console.log("Cleaned speech text:", cleanText);
+
+  if (!cleanText) return;
+
+  const utterance = new SpeechSynthesisUtterance(cleanText);
+
+  utterance.lang = "en-IN";
+  utterance.rate = 1;
+
+  utterance.onstart = () => setIsSpeaking(true);
+  utterance.onend = () => setIsSpeaking(false);
+  utterance.onerror = () => setIsSpeaking(false);
+
+  window.speechSynthesis.speak(utterance);
+};
+
+
 
   // SEND MESSAGE TO BACKEND
 
