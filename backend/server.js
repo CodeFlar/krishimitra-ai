@@ -1,10 +1,12 @@
 
+import "dotenv/config";
+
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import OpenAI from "openai";
 
 import {
+  initializeDatabase,
   saveMemory,
   getMemories,
   deleteMemory,
@@ -12,8 +14,6 @@ import {
   findMemories,
   clearMemories,
 } from "./memory.js";
-
-dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -91,10 +91,7 @@ async function searchWeb(query) {
 
   if (!response.ok) {
     const errorText = await response.text();
-
-    throw new Error(
-      `Tavily API error ${response.status}: ${errorText}`
-    );
+    throw new Error(`Tavily API error ${response.status}: ${errorText}`);
   }
 
   const data = await response.json();
@@ -499,11 +496,13 @@ app.get("/", (req, res) => {
 // MEMORY DASHBOARD API
 // --------------------------------
 
-app.get("/api/memories", (req, res) => {
+app.get("/api/memories", async (req, res) => {
   try {
+    const memories = await getMemories();
+
     return res.json({
       success: true,
-      memories: getMemories(),
+      memories,
     });
   } catch (error) {
     console.error("GET MEMORIES ERROR:", error);
@@ -515,7 +514,7 @@ app.get("/api/memories", (req, res) => {
   }
 });
 
-app.post("/api/memories", (req, res) => {
+app.post("/api/memories", async (req, res) => {
   try {
     const { content } = req.body;
 
@@ -531,8 +530,9 @@ app.post("/api/memories", (req, res) => {
     }
 
     const cleanContent = content.trim();
+    const memories = await getMemories();
 
-    const duplicate = getMemories().some(
+    const duplicate = memories.some(
       (memory) =>
         normalizeMemory(memory.content) ===
         normalizeMemory(cleanContent)
@@ -545,16 +545,12 @@ app.post("/api/memories", (req, res) => {
       });
     }
 
-    const result = saveMemory(cleanContent);
-
-    const newMemory = getMemories().find(
-      (memory) => memory.id === Number(result.lastInsertRowid)
-    );
+    const result = await saveMemory(cleanContent);
 
     return res.status(201).json({
       success: true,
       message: "Memory added successfully.",
-      memory: newMemory,
+      memory: result.memory,
     });
   } catch (error) {
     console.error("ADD MEMORY ERROR:", error);
@@ -566,7 +562,7 @@ app.post("/api/memories", (req, res) => {
   }
 });
 
-app.put("/api/memories/:id", (req, res) => {
+app.put("/api/memories/:id", async (req, res) => {
   try {
     const memoryId = Number(req.params.id);
     const { content } = req.body;
@@ -589,7 +585,9 @@ app.put("/api/memories/:id", (req, res) => {
       });
     }
 
-    const existingMemory = getMemories().find(
+    const memories = await getMemories();
+
+    const existingMemory = memories.find(
       (memory) => memory.id === memoryId
     );
 
@@ -602,7 +600,7 @@ app.put("/api/memories/:id", (req, res) => {
 
     const cleanContent = content.trim();
 
-    const duplicate = getMemories().some(
+    const duplicate = memories.some(
       (memory) =>
         memory.id !== memoryId &&
         normalizeMemory(memory.content) ===
@@ -616,9 +614,10 @@ app.put("/api/memories/:id", (req, res) => {
       });
     }
 
-    updateMemory(memoryId, cleanContent);
+    await updateMemory(memoryId, cleanContent);
 
-    const updatedMemory = getMemories().find(
+    const updatedMemories = await getMemories();
+    const updatedMemory = updatedMemories.find(
       (memory) => memory.id === memoryId
     );
 
@@ -637,9 +636,9 @@ app.put("/api/memories/:id", (req, res) => {
   }
 });
 
-app.delete("/api/memories", (req, res) => {
+app.delete("/api/memories", async (req, res) => {
   try {
-    const result = clearMemories();
+    const result = await clearMemories();
 
     pendingClearAllConfirmation = false;
 
@@ -658,7 +657,7 @@ app.delete("/api/memories", (req, res) => {
   }
 });
 
-app.delete("/api/memories/:id", (req, res) => {
+app.delete("/api/memories/:id", async (req, res) => {
   try {
     const memoryId = Number(req.params.id);
 
@@ -669,7 +668,7 @@ app.delete("/api/memories/:id", (req, res) => {
       });
     }
 
-    const result = deleteMemory(memoryId);
+    const result = await deleteMemory(memoryId);
 
     if (result.changes === 0) {
       return res.status(404).json({
@@ -733,7 +732,7 @@ app.post("/api/chat", async (req, res) => {
         });
       }
 
-      const result = clearMemories();
+      const result = await clearMemories();
 
       pendingClearAllConfirmation = false;
 
@@ -759,13 +758,15 @@ app.post("/api/chat", async (req, res) => {
       let matchingMemories = [];
 
       if (deleteRequest.type === "id") {
-        const memory = getMemories().find(
+        const memories = await getMemories();
+
+        const memory = memories.find(
           (item) => item.id === Number(deleteRequest.value)
         );
 
         if (memory) matchingMemories = [memory];
       } else {
-        matchingMemories = findMemories(deleteRequest.value);
+        matchingMemories = await findMemories(deleteRequest.value);
       }
 
       if (matchingMemories.length === 0) {
@@ -785,7 +786,7 @@ app.post("/api/chat", async (req, res) => {
       }
 
       const memory = matchingMemories[0];
-      const result = deleteMemory(memory.id);
+      const result = await deleteMemory(memory.id);
 
       if (result.changes === 0) {
         return res.json({
@@ -800,7 +801,7 @@ app.post("/api/chat", async (req, res) => {
 
     // SHOW SAVED MEMORIES
     if (isMemoryListRequest(userMessage)) {
-      const memories = getMemories();
+      const memories = await getMemories();
 
       if (memories.length === 0) {
         return res.json({
@@ -841,7 +842,7 @@ app.post("/api/chat", async (req, res) => {
     const memoryToSave = extractMemoryRequest(userMessage);
 
     if (memoryToSave) {
-      const existingMemories = getMemories();
+      const existingMemories = await getMemories();
 
       const duplicate = existingMemories.some(
         (memory) =>
@@ -855,7 +856,7 @@ app.post("/api/chat", async (req, res) => {
         });
       }
 
-      saveMemory(memoryToSave);
+      await saveMemory(memoryToSave);
 
       console.log("NEW MEMORY SAVED:", memoryToSave);
 
@@ -865,7 +866,7 @@ app.post("/api/chat", async (req, res) => {
     }
 
     // AUTOMATIC SMART MEMORY SAVING
-    const currentMemories = getMemories();
+    const currentMemories = await getMemories();
 
     const smartResult = await extractSmartMemories(
       userMessage,
@@ -873,7 +874,7 @@ app.post("/api/chat", async (req, res) => {
     );
 
     for (const update of smartResult.updates) {
-      const result = updateMemory(update.id, update.content);
+      const result = await updateMemory(update.id, update.content);
 
       if (result.changes > 0) {
         console.log(
@@ -884,7 +885,7 @@ app.post("/api/chat", async (req, res) => {
       }
     }
 
-    const latestMemories = getMemories();
+    const latestMemories = await getMemories();
 
     for (const memory of smartResult.memories) {
       const normalizedNew = normalizeMemory(memory);
@@ -895,7 +896,8 @@ app.post("/api/chat", async (req, res) => {
       );
 
       if (!alreadyExists) {
-        saveMemory(memory);
+        await saveMemory(memory);
+
         latestMemories.push({ content: memory });
 
         console.log("SMART MEMORY SAVED:", memory);
@@ -903,7 +905,7 @@ app.post("/api/chat", async (req, res) => {
     }
 
     // RETRIEVE SAVED MEMORIES
-    const savedMemories = getMemories();
+    const savedMemories = await getMemories();
 
     const memoryContext = savedMemories.length
       ? savedMemories
@@ -921,11 +923,11 @@ app.post("/api/chat", async (req, res) => {
 
     const needsWebSearch = await shouldSearchWeb(userMessage);
 
-    console.log("JARVIS NEEDS WEB SEARCH:", needsWebSearch);
+    console.log("KRISHIMITRA NEEDS WEB SEARCH:", needsWebSearch);
 
     if (needsWebSearch) {
       try {
-        console.log("JARVIS WEB SEARCH:", userMessage);
+        console.log("KRISHIMITRA WEB SEARCH:", userMessage);
 
         const searchResults = await searchWeb(userMessage);
 
@@ -1020,7 +1022,6 @@ MEMORY RULES:
     console.log("KRISHIMITRA AI REPLY:", reply);
 
     return res.json({ reply });
-
   } catch (error) {
     console.error("KRISHIMITRA AI API ERROR:", error);
 
@@ -1135,7 +1136,6 @@ app.get("/api/weather", async (req, res) => {
       daily: weatherData.daily,
       daily_units: weatherData.daily_units,
     });
-
   } catch (error) {
     console.error("WEATHER API ERROR:", error.message);
 
@@ -1147,7 +1147,7 @@ app.get("/api/weather", async (req, res) => {
 });
 
 // =========================================
-// KRISHIMITRA AI — LIVE MANDI MARKET API
+// KRISHIMITRA AI - LIVE MANDI MARKET API
 // =========================================
 
 app.get("/api/mandi", async (req, res) => {
@@ -1156,13 +1156,16 @@ app.get("/api/mandi", async (req, res) => {
       state = "Uttar Pradesh",
       district,
       commodity,
-      limit = "100"
+      limit = "100",
     } = req.query;
 
     const params = new URLSearchParams();
 
     params.set("state", String(state));
-    params.set("limit", String(Math.min(Math.max(Number(limit) || 100, 1), 500)));
+    params.set(
+      "limit",
+      String(Math.min(Math.max(Number(limit) || 100, 1), 500))
+    );
 
     if (district) params.set("district", String(district));
     if (commodity) params.set("commodity", String(commodity));
@@ -1170,7 +1173,7 @@ app.get("/api/mandi", async (req, res) => {
     const apiUrl = `https://api.dharun.dev/v1/mandi?${params.toString()}`;
 
     const response = await fetch(apiUrl, {
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!response.ok) {
@@ -1179,18 +1182,17 @@ app.get("/api/mandi", async (req, res) => {
 
     const result = await response.json();
 
-    res.json({
+    return res.json({
       success: true,
       data: result.data || [],
-      meta: result.meta || null
+      meta: result.meta || null,
     });
-
   } catch (error) {
     console.error("Mandi API Error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
-      error: "Unable to fetch mandi prices. Please try again."
+      error: "Unable to fetch mandi prices. Please try again.",
     });
   }
 });
@@ -1200,7 +1202,9 @@ app.get("/api/mandi/commodities", async (req, res) => {
   try {
     const response = await fetch(
       "https://api.dharun.dev/v1/mandi/commodities",
-      { signal: AbortSignal.timeout(15000) }
+      {
+        signal: AbortSignal.timeout(15000),
+      }
     );
 
     if (!response.ok) {
@@ -1209,38 +1213,48 @@ app.get("/api/mandi/commodities", async (req, res) => {
 
     const result = await response.json();
 
-    res.json({
+    return res.json({
       success: true,
       data: result.data || [],
-      meta: result.meta || null
+      meta: result.meta || null,
     });
-
   } catch (error) {
     console.error("Commodity API Error:", error.message);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
-      error: "Unable to fetch available commodities."
+      error: "Unable to fetch available commodities.",
     });
   }
 });
-
 
 // --------------------------------
 // START KRISHIMITRA AI SERVER
 // --------------------------------
 
-app.listen(PORT, () => {
-  console.log("--------------------------------");
-  console.log("KRISHIMITRA AI BACKEND ONLINE");
-  console.log(`Server running at http://localhost:${PORT}`);
-  console.log("SQLite Long-Term Memory: ENABLED");
-  console.log("Smart Farming Memory: ENABLED");
-  console.log("Memory Dashboard API: ENABLED");
-  console.log("Memory Sharing: ENABLED");
-  console.log("Real-Time Date and Time: ENABLED");
-  console.log("Tavily Live Web Search: ENABLED");
-  console.log("Agricultural Search Detection: ENABLED");
-  console.log("Live Weather API: ENABLED");
-  console.log("--------------------------------");
-});
+async function startServer() {
+  try {
+    await initializeDatabase();
+
+    app.listen(PORT, () => {
+      console.log("--------------------------------");
+      console.log("KRISHIMITRA AI BACKEND ONLINE");
+      console.log(`Server running on port ${PORT}`);
+      console.log("Neon PostgreSQL Long-Term Memory: ENABLED");
+      console.log("Smart Farming Memory: ENABLED");
+      console.log("Memory Dashboard API: ENABLED");
+      console.log("Memory Sharing: ENABLED");
+      console.log("Real-Time Date and Time: ENABLED");
+      console.log("Tavily Live Web Search: ENABLED");
+      console.log("Agricultural Search Detection: ENABLED");
+      console.log("Live Weather API: ENABLED");
+      console.log("Live Mandi Market API: ENABLED");
+      console.log("--------------------------------");
+    });
+  } catch (error) {
+    console.error("DATABASE CONNECTION ERROR:", error);
+    process.exit(1);
+  }
+}
+
+startServer();

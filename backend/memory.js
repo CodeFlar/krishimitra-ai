@@ -1,66 +1,92 @@
 
-import Database from "better-sqlite3";
-import path from "node:path";
-import fs from "node:fs";
+import pg from "pg";
 
-const dbDirectory = process.env.DB_PATH || ".";
+const { Pool } = pg;
 
-// Ensure the database directory exists
-fs.mkdirSync(dbDirectory, { recursive: true });
-
-const dbPath = path.join(dbDirectory, "krishimitra-memory.db");
-
-const db = new Database(dbPath);
-
-// Create memory table
-db.exec(`
-  CREATE TABLE IF NOT EXISTS memories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    content TEXT NOT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  )
-`);
-
-// Save a memory
-export function saveMemory(content) {
-  return db.prepare(
-    "INSERT INTO memories (content) VALUES (?)"
-  ).run(content);
+if (!process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL is missing from the backend .env file.");
 }
 
-// Get all memories
-export function getMemories() {
-  return db.prepare(
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: {
+    rejectUnauthorized: false,
+  },
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+});
+
+// Create the memories table in Neon
+export async function initializeDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS memories (
+      id SERIAL PRIMARY KEY,
+      content TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  console.log("Neon PostgreSQL memory database connected.");
+}
+
+export async function saveMemory(content) {
+  const result = await pool.query(
+    `INSERT INTO memories (content)
+     VALUES ($1)
+     RETURNING id, content, created_at`,
+    [content]
+  );
+
+  return {
+    lastInsertRowid: result.rows[0].id,
+    memory: result.rows[0],
+  };
+}
+
+export async function getMemories() {
+  const result = await pool.query(
     "SELECT * FROM memories ORDER BY id DESC"
-  ).all();
+  );
+
+  return result.rows;
 }
 
-// Delete one memory
-export function deleteMemory(id) {
-  return db.prepare(
-    "DELETE FROM memories WHERE id = ?"
-  ).run(id);
+export async function deleteMemory(id) {
+  const result = await pool.query(
+    "DELETE FROM memories WHERE id = $1",
+    [id]
+  );
+
+  return { changes: result.rowCount };
 }
 
-// Update an existing memory
-export function updateMemory(id, content) {
-  return db.prepare(
-    "UPDATE memories SET content = ? WHERE id = ?"
-  ).run(content, id);
+export async function updateMemory(id, content) {
+  const result = await pool.query(
+    `UPDATE memories
+     SET content = $1
+     WHERE id = $2`,
+    [content, id]
+  );
+
+  return { changes: result.rowCount };
 }
 
-// Find memories by keyword
-export function findMemories(keyword) {
-  return db.prepare(
-    "SELECT * FROM memories WHERE content LIKE ? ORDER BY id DESC"
-  ).all(`%${keyword}%`);
+export async function findMemories(keyword) {
+  const result = await pool.query(
+    `SELECT * FROM memories
+     WHERE content ILIKE $1
+     ORDER BY id DESC`,
+    [`%${keyword}%`]
+  );
+
+  return result.rows;
 }
 
-// Delete all memories
-export function clearMemories() {
-  return db.prepare(
-    "DELETE FROM memories"
-  ).run();
+export async function clearMemories() {
+  const result = await pool.query("DELETE FROM memories");
+
+  return { changes: result.rowCount };
 }
 
-export default db;
+export default pool;
