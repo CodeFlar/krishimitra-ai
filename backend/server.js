@@ -2017,25 +2017,23 @@ MEMORY RULES:
 });
 
 
+
 // ========================================
 // LIVE WEATHER API WITH SMART CACHING
 // ========================================
 
-// Keep city coordinates for 7 days.
 const geocodingCache = new Map();
 const GEOCODING_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
 
-// Keep weather data fresh for 30 minutes.
 const weatherCache = new Map();
 const WEATHER_CACHE_TTL = 30 * 60 * 1000;
 
-// Allow clearly labelled old weather data for up to 24 hours.
+// Allow older data as a fallback, but always mark it stale.
 const WEATHER_STALE_LIMIT = 24 * 60 * 60 * 1000;
 
-// Avoid repeatedly calling providers after rate limiting.
-const geocodingCooldown = new Map();
-const weatherCooldown = new Map();
-const RATE_LIMIT_COOLDOWN = 10 * 60 * 1000;
+// Avoid repeatedly calling a provider that returned HTTP 429.
+const providerCooldown = new Map();
+const PROVIDER_COOLDOWN = 15 * 60 * 1000;
 
 // ========================================
 // GET CITY COORDINATES
@@ -2043,16 +2041,16 @@ const RATE_LIMIT_COOLDOWN = 10 * 60 * 1000;
 
 async function getCityCoordinates(city) {
   const cacheKey = city.trim().toLowerCase();
-  const now = Date.now();
-
   const cached = geocodingCache.get(cacheKey);
+  const now = Date.now();
 
   if (cached && now - cached.timestamp < GEOCODING_CACHE_TTL) {
     console.log("GEOCODING CACHE HIT:", city);
     return cached.data;
   }
 
-  const cooldownUntil = geocodingCooldown.get(cacheKey);
+  const cooldownKey = `geocoding:${cacheKey}`;
+  const cooldownUntil = providerCooldown.get(cooldownKey);
 
   if (cooldownUntil && now < cooldownUntil) {
     if (cached) {
@@ -2060,7 +2058,7 @@ async function getCityCoordinates(city) {
       return cached.data;
     }
 
-    throw new Error("Geocoding service error: 429");
+    throw new Error("Geocoding service rate limited. Please try again later.");
   }
 
   try {
@@ -2082,10 +2080,7 @@ async function getCityCoordinates(city) {
     });
 
     if (response.status === 429) {
-      geocodingCooldown.set(
-        cacheKey,
-        Date.now() + RATE_LIMIT_COOLDOWN
-      );
+      providerCooldown.set(cooldownKey, Date.now() + PROVIDER_COOLDOWN);
       throw new Error("Geocoding service error: 429");
     }
 
@@ -2106,7 +2101,7 @@ async function getCityCoordinates(city) {
       timestamp: Date.now(),
     });
 
-    geocodingCooldown.delete(cacheKey);
+    providerCooldown.delete(cooldownKey);
 
     return location;
   } catch (error) {
@@ -2127,11 +2122,9 @@ async function getCityCoordinates(city) {
 
 async function getWeatherForecast(location) {
   const cacheKey = `${location.latitude},${location.longitude}`;
+  const cached = weatherCache.get(cacheKey);
   const now = Date.now();
 
-  const cached = weatherCache.get(cacheKey);
-
-  // Return fresh cached weather.
   if (cached && now - cached.timestamp < WEATHER_CACHE_TTL) {
     console.log("WEATHER CACHE HIT:", location.name);
 
@@ -2143,12 +2136,12 @@ async function getWeatherForecast(location) {
     };
   }
 
-  // If rate-limited recently, avoid another provider request.
-  const cooldownUntil = weatherCooldown.get(cacheKey);
+  const cooldownKey = `weather:${cacheKey}`;
+  const cooldownUntil = providerCooldown.get(cooldownKey);
 
   if (cooldownUntil && now < cooldownUntil) {
     if (cached && now - cached.timestamp <= WEATHER_STALE_LIMIT) {
-      console.log("USING STALE WEATHER DURING COOLDOWN:", location.name);
+      console.log("USING WEATHER CACHE DURING COOLDOWN:", location.name);
 
       return {
         data: cached.data,
@@ -2158,7 +2151,7 @@ async function getWeatherForecast(location) {
       };
     }
 
-    throw new Error("Weather service error: 429");
+    throw new Error("Weather service rate limited. Please try again later.");
   }
 
   try {
@@ -2200,11 +2193,7 @@ async function getWeatherForecast(location) {
     });
 
     if (response.status === 429) {
-      weatherCooldown.set(
-        cacheKey,
-        Date.now() + RATE_LIMIT_COOLDOWN
-      );
-
+      providerCooldown.set(cooldownKey, Date.now() + PROVIDER_COOLDOWN);
       throw new Error("Weather service error: 429");
     }
 
@@ -2220,7 +2209,7 @@ async function getWeatherForecast(location) {
       timestamp: fetchedAt,
     });
 
-    weatherCooldown.delete(cacheKey);
+    providerCooldown.delete(cooldownKey);
 
     return {
       data: weatherData,
@@ -2231,8 +2220,10 @@ async function getWeatherForecast(location) {
   } catch (error) {
     console.error("WEATHER PROVIDER ERROR:", error.message);
 
-    // Use older data only when its age is within our limit.
-    if (cached && Date.now() - cached.timestamp <= WEATHER_STALE_LIMIT) {
+    if (
+      cached &&
+      Date.now() - cached.timestamp <= WEATHER_STALE_LIMIT
+    ) {
       console.log("USING STALE WEATHER CACHE:", location.name);
 
       return {
